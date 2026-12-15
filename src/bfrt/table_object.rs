@@ -72,7 +72,7 @@ impl BFRTTableObject {
             for entry in m {
                 let key = self.get_key_by_name(entry.0)?;
                 let key_name = key.name();
-                let key_width = key.r#type().get_width();
+                let key_width = key.r#type().get_width()?;
 
                 let match_type = match &entry.1 {
                     MatchValue::ExactValue { bytes } => MatchType::Exact(key_field::Exact {
@@ -114,120 +114,97 @@ impl BFRTTableObject {
     fn build_table_action_data(&self, request: &Request) -> Result<Option<TableData>, RBFRTError> {
         let mut fields = vec![];
 
-        let id = {
-            for entry in request.get_action_data() {
-                let (field_width, field_type, field_id) = {
-                    // get field width and whether its a singleton or not
-                    let singleton = self.get_singleton_by_name(entry.get_key());
-
-                    // check if its associated with an action
-                    // that's not the case if it has no action or if its a singleton
-                    if !request.has_action() || singleton.is_ok() {
-                        let s = singleton?.to_owned();
-                        let t = s.clone().get_type().clone().unwrap();
-                        (t.get_width(), t.r#type.as_str().to_owned(), s.id())
-                    } else {
-                        // it should be a regular action data field
-                        let action = self.get_action_by_name(request.get_action_name())?;
-                        let action_data = action.get_action_data_by_name(entry.get_key())?;
-                        let t = action
-                            .get_action_data_type(entry.get_key())
-                            .unwrap()
-                            .clone();
-                        (
-                            t.get_width(),
-                            t.r#type.as_str().to_owned(),
-                            action_data.id(),
-                        )
-                    }
-                };
-
-                let value = match field_type.as_str() {
-                    "string" => data_field::Value::StrVal(entry.get_data().to_string()),
-                    "bool" => data_field::Value::BoolVal(entry.get_data().to_bool()),
-                    _ => data_field::Value::Stream(
-                        entry
-                            .get_data()
-                            .clone()
-                            .convert(entry.get_key(), field_width)?,
-                    ),
-                };
-
-                fields.push(DataField {
-                    field_id,
-                    value: Some(value),
-                });
-            }
-
-            // do the same for repeated action data fields
-            for entry in request.get_action_data_repeated() {
-                let (_field_width, field_type, field_id) = {
-                    // get field width and whether its a singleton or not
-                    let singleton = self.get_singleton_by_name(entry.get_key());
-
-                    // check if its associated with an action
-                    // that's not the case if it has no action or if its a singleton
-                    if !request.has_action() || singleton.is_ok() {
-                        let s = singleton?.to_owned();
-                        let t = s.clone().get_type().clone().unwrap();
-                        (t.get_width(), t.r#type.as_str().to_owned(), s.id())
-                    } else {
-                        // it should be a regular action data field
-                        let action = self.get_action_by_name(request.get_action_name())?;
-                        let action_data = action.get_action_data_by_name(entry.get_key())?;
-                        let t = action
-                            .get_action_data_type(entry.get_key())
-                            .unwrap()
-                            .clone();
-                        (
-                            t.get_width(),
-                            t.r#type.as_str().to_owned(),
-                            action_data.id(),
-                        )
-                    }
-                };
-
-                let value = match field_type.as_str() {
-                    "bool" => {
-                        let bool_val = entry.get_data().iter().map(|v| v.to_bool()).collect();
-                        let bool_val = data_field::BoolArray { val: bool_val };
-
-                        data_field::Value::BoolArrVal(bool_val)
-                    }
-                    "uint32" | "uint16" | "uint8" => {
-                        let int_val = entry.get_data().iter().map(|v| v.to_u32()).collect();
-                        let int_val = data_field::IntArray { val: int_val };
-
-                        data_field::Value::IntArrVal(int_val)
-                    }
-                    "bytes" => {
-                        let vals = entry.get_data().first().unwrap().to_vec();
-                        data_field::Value::Stream(vals)
-                    }
-                    _ => unimplemented!("Not implemented."),
-                };
-
-                fields.push(DataField {
-                    field_id,
-                    value: Some(value),
-                });
-            }
-
-            if request.has_action() {
-                self.get_action_by_name(request.get_action_name())
-                    .unwrap()
-                    .id
-            } else {
-                0 // default action id
-            }
+        let action = if request.has_action() {
+            Some(self.get_action_by_name(request.get_action_name())?)
+        } else {
+            None
+        };
+        // Singleton fields can be used alongside action parameters.
+        let field = |name: &str| {
+            let (id, ty) = match (self.get_singleton_by_name(name), action) {
+                (Ok(singleton), _) => (singleton.id(), singleton.get_type().as_ref()),
+                (Err(_), Some(action)) => {
+                    let param = action.get_action_data_by_name(name)?;
+                    (param.id(), param.field_type())
+                }
+                (Err(e), None) => return Err(e),
+            };
+            let ty = ty.ok_or_else(|| RBFRTError::GenericError {
+                message: format!("Missing type for BFRT field {name}"),
+            })?;
+            Ok((id, ty.r#type.as_str(), ty.get_width()?))
         };
 
-        let data = Some(TableData {
-            action_id: id,
-            fields,
-        });
+        for entry in request.get_action_data() {
+            let (field_id, field_type, field_width) = field(entry.get_key())?;
+            let value = match field_type {
+                "string" => data_field::Value::StrVal(entry.get_data().to_string()),
+                "bool" => data_field::Value::BoolVal(entry.get_data().to_bool()),
+                _ => data_field::Value::Stream(
+                    entry
+                        .get_data()
+                        .clone()
+                        .convert(entry.get_key(), field_width)?,
+                ),
+            };
 
-        Ok(data)
+            fields.push(DataField {
+                field_id,
+                value: Some(value),
+            });
+        }
+
+        for entry in request.get_action_data_repeated() {
+            let (field_id, field_type, field_width) = field(entry.get_key())?;
+            let value = match field_type {
+                "bool" => {
+                    let bool_val = entry.get_data().iter().map(|v| v.to_bool()).collect();
+                    let bool_val = data_field::BoolArray { val: bool_val };
+
+                    data_field::Value::BoolArrVal(bool_val)
+                }
+                "uint32" | "uint16" | "uint8" => {
+                    let int_val = entry
+                        .get_data()
+                        .iter()
+                        .map(|v| {
+                            v.clone()
+                                .convert(entry.get_key(), field_width)
+                                .map(|bytes| bytes.to_u32())
+                        })
+                        .collect::<Result<_, _>>()?;
+                    let int_val = data_field::IntArray { val: int_val };
+
+                    data_field::Value::IntArrVal(int_val)
+                }
+                "bytes" => {
+                    let vals = entry
+                        .get_data()
+                        .first()
+                        .ok_or_else(|| RBFRTError::GenericError {
+                            message: format!("Missing bytes for {}", entry.get_key()),
+                        })?
+                        .clone()
+                        .convert(entry.get_key(), field_width)?;
+                    data_field::Value::Stream(vals)
+                }
+                _ => {
+                    return Err(RBFRTError::GenericError {
+                        message: format!("Unsupported repeated BFRT type: {field_type}"),
+                    })
+                }
+            };
+
+            fields.push(DataField {
+                field_id,
+                value: Some(value),
+            });
+        }
+
+        Ok(Some(TableData {
+            action_id: action.map_or(0, |a| a.id),
+            fields,
+        }))
     }
 
     #[allow(deprecated)]
@@ -354,7 +331,7 @@ impl BFRTTableObject {
     ) -> Result<TableEntry, RBFRTError> {
         match entry {
             entity::Entity::TableEntry(t) => {
-                let data = t.data.as_ref().unwrap();
+                let data = t.data.as_ref().ok_or(UnknownReadResult {})?;
 
                 Ok(TableEntry {
                     table_id: t.table_id,
@@ -369,7 +346,11 @@ impl BFRTTableObject {
                                         let key = self.get_key_by_id(k.field_id)?;
                                         match_keys.insert(
                                             key.name().to_owned(),
-                                            match k.match_type.as_ref().unwrap() {
+                                            match k
+                                                .match_type
+                                                .as_ref()
+                                                .ok_or(UnknownReadResult {})?
+                                            {
                                                 MatchType::Exact(e) => MatchValue::ExactValue {
                                                     bytes: e.value.clone(),
                                                 },
@@ -413,16 +394,13 @@ impl BFRTTableObject {
                             action_data.push(crate::table::ActionData::new(
                                 key_name,
                                 // convert values to appropriate byte representation
-                                match f.value.as_ref().unwrap() {
+                                match f.value.as_ref().ok_or(UnknownReadResult {})? {
                                     data_field::Value::Stream(s) => s.to_vec(),
                                     data_field::Value::StrVal(s) => s.as_bytes().to_vec(),
                                     data_field::Value::BoolVal(b) => vec![*b as u8],
                                     data_field::Value::FloatVal(f) => f.to_be_bytes().to_vec(),
                                     data_field::Value::IntArrVal(i) => i.val.clone().to_bytes(),
-                                    _ => unimplemented!(
-                                        "Not yet implemented. {:?}",
-                                        f.value.as_ref().unwrap()
-                                    ),
+                                    _ => return Err(UnknownReadResult {}),
                                 },
                             ));
                         }
@@ -436,7 +414,7 @@ impl BFRTTableObject {
     }
 
     fn get_action_by_id(&self, action_id: u32) -> Result<&BFRTAction, RBFRTError> {
-        for a in self.action_specs.as_ref().unwrap() {
+        for a in self.action_specs.iter().flatten() {
             if a.id == action_id {
                 return Ok(a);
             }
@@ -446,7 +424,7 @@ impl BFRTTableObject {
     }
 
     pub fn get_action_by_name(&self, name: &str) -> Result<&BFRTAction, RBFRTError> {
-        for a in self.action_specs.as_ref().unwrap() {
+        for a in self.action_specs.iter().flatten() {
             if a.name == name {
                 return Ok(a);
             }

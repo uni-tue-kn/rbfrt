@@ -17,6 +17,7 @@
  * Steffen Lindner (steffen.lindner@uni-tuebingen.de)
  */
 
+use crate::error::RBFRTError;
 use serde::Deserialize;
 #[derive(Deserialize, Debug, Clone)]
 #[allow(clippy::upper_case_acronyms)]
@@ -34,18 +35,24 @@ pub struct BFRTFieldType {
 }
 
 impl BFRTFieldType {
-    pub fn get_width(&self) -> u32 {
-        match self.r#type.as_str() {
+    pub fn get_width(&self) -> Result<u32, RBFRTError> {
+        Ok(match self.r#type.as_str() {
             "uint64" => 64,
             "uint32" => 32,
             "uint16" => 16,
             "uint8" => 8,
-            "bytes" => self.width.unwrap(),
+            "bytes" => self.width.ok_or_else(|| RBFRTError::GenericError {
+                message: "Missing bit width for BFRT bytes field".into(),
+            })?,
             "bool" => 1,
             // strings have no fixed width; u32::MAX makes Convert pass them through unpadded
             "string" => u32::MAX,
-            _ => panic!("Unknown width type: {}", self.r#type.as_str()),
-        }
+            other => {
+                return Err(RBFRTError::GenericError {
+                    message: format!("Unknown BFRT field type: {other}"),
+                })
+            }
+        })
     }
 }
 

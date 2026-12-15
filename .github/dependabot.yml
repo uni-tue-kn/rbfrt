@@ -1,0 +1,56 @@
+version: 2
+
+# Version updates target dev. Patch and minor updates are auto-merged there once
+# CI passes (workflows/dependabot-automerge.yml), recorded in CHANGELOG.md
+# (workflows/dependabot-changelog.yml), and promoted to main by the monthly
+# release pull request (workflows/release-pr.yml). GitHub always targets
+# security updates at the default branch (main); see .github/RELEASING.md.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 10
+    groups:
+      cargo-minor-and-patch:
+        patterns:
+          - "*"
+        # Types of these crates appear in rbfrt's public API (thrift-support
+        # clients, SwitchConnection::digest_queue). A 0.x "minor" bump of them
+        # is a breaking change for users of rbfrt, so they get their own PRs
+        # and only their patch updates are auto-merged. Keep this list in sync
+        # with PUBLIC_API_CRATES in workflows/dependabot-automerge.yml.
+        exclude-patterns:
+          - thrift
+          - crossbeam-channel
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:10"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 10
+    groups:
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    # The ref selects the Rust compiler (stable, 1.91, ...), not an action release.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
+    commit-message:
+      prefix: ci
