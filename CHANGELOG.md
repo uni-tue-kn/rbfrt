@@ -13,6 +13,8 @@ published without release notes.
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-15
+
 ### Added
 
 - CI tests for BF Runtime and Thrift, including packet forwarding on the Tofino and Tofino 2 software models.
