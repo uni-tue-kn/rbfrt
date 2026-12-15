@@ -13,6 +13,20 @@ published without release notes.
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-15
+
+### Added
+
+- CI tests for BF Runtime and Thrift, including packet forwarding on the Tofino and Tofino 2 software models.
+- Dependabot updates for Cargo and GitHub Actions, auto-merged into `dev` when CI passes.
+- Monthly release pull requests from `dev` to `main`, and automatic patch releases when they are merged.
+
+### Fixed
+
+- Reject values that exceed the declared bit width of BF Runtime fields, including non-byte-aligned fields such as 9-bit ports.
+- Return errors for missing P4 program names, unreadable pipeline files, invalid pipeline metadata and unknown actions.
+- Return errors for empty read streams and incomplete table entries while preserving stream draining and valid empty table reads.
+
 ### Dependencies
 
 - Bump `thrift` from 0.23.0 to 0.25.0 ([#17](https://github.com/uni-tue-kn/rbfrt/pull/17))
@@ -33,20 +47,6 @@ published without release notes.
 
 - Bump `actions/checkout` from 4 to 7 ([#18](https://github.com/uni-tue-kn/rbfrt/pull/18))
 - Use Dependabot's default Cargo strategy, enforce the lockfile in CI and update rbfrt's locked version during release preparation.
-
-## [0.1.12] - 2026-12-15
-
-### Added
-
-- CI tests for BF Runtime and Thrift, including packet forwarding on the Tofino and Tofino 2 software models.
-- Dependabot updates for Cargo and GitHub Actions, auto-merged into `dev` when CI passes.
-- Monthly release pull requests from `dev` to `main`, and automatic patch releases when they are merged.
-
-### Fixed
-
-- Reject values that exceed the declared bit width of BF Runtime fields, including non-byte-aligned fields such as 9-bit ports.
-- Return errors for missing P4 program names, unreadable pipeline files, invalid pipeline metadata and unknown actions.
-- Return errors for empty read streams and incomplete table entries while preserving stream draining and valid empty table reads.
 
 ## [0.1.11] - 2026-07-10
 
