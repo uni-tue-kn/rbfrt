@@ -279,3 +279,43 @@ fn packet(kind: u16, value: u32, expected: bool) -> Result {
     assert!(status.success(), "packet verification failed");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore]
+async fn packet_generator_buffer() -> Result {
+    let switch = connect(8).await;
+    let table = match std::env::var("RBFRT_TARGET")?.as_str() {
+        "tofino" => "tf1.pktgen.pkt_buffer",
+        "tofino2" => "tf2.pktgen.pkt_buffer",
+        _ => panic!("unknown model target"),
+    };
+    // Match P4TG's batched updates with one packed byte vector per packet.
+    let mut packet = vec![0u8; 64];
+    packet[..2].copy_from_slice(&[0xbb, 2]);
+    let mut leading_zeros = vec![0u8; 64];
+    leading_zeros[63] = 0xff;
+    let packets = [packet, leading_zeros];
+    let key = |i: usize| {
+        Request::new(table)
+            .match_key("pkt_buffer_offset", MatchValue::exact((i * 64) as u32))
+            .match_key("pkt_buffer_size", MatchValue::exact(64u32))
+    };
+    let updates = packets
+        .iter()
+        .enumerate()
+        .map(|(i, packet)| key(i).action_data_repeated("buffer", vec![packet.clone()]))
+        .collect();
+    switch.update_table_entries(updates).await?;
+    for (i, packet) in packets.iter().enumerate() {
+        let entries = switch.get_table_entries(key(i).pipe(0)).await?;
+        assert_eq!(entries.len(), 1);
+        // BF Runtime returns the buffer as an IntArray with one u32 per octet.
+        let actual = entries[0]
+            .get_action_data("buffer")?
+            .get_data()
+            .to_int_arr();
+        let expected: Vec<_> = packet.iter().copied().map(u32::from).collect();
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}

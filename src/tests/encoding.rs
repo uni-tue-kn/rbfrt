@@ -362,3 +362,28 @@ fn incomplete_key_or_data_field() {
         ));
     }
 }
+
+#[test]
+fn packet_buffer_preserves_every_byte() {
+    let info = schema();
+    let name = "tf1.pktgen.pkt_buffer";
+    let table = info.table_get(name).unwrap();
+    for payload in [vec![0xbb, 2, 0, 0], vec![0, 0, 0xff, 0], vec![0; 64]] {
+        let req = Request::new(name)
+            .match_key("pkt_buffer_offset", MatchValue::exact(0u32))
+            .match_key("pkt_buffer_size", MatchValue::exact(payload.len() as u32))
+            .action_data_repeated("buffer", vec![payload.clone()])
+            .request_type(RequestType::Update);
+        let update = table
+            .build_write_request(&req, &TargetDevice::default())
+            .unwrap();
+        let Entity::TableEntry(entry) = update.entity.unwrap().entity.unwrap() else {
+            panic!()
+        };
+        let data = entry.data.unwrap();
+        assert_eq!(
+            data.fields[0].value,
+            Some(bfrt_proto::data_field::Value::Stream(payload))
+        );
+    }
+}

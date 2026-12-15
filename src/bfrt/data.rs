@@ -40,11 +40,14 @@ pub struct BFRTSingleton {
     id: u32,
     name: String,
     r#type: Option<BFRTFieldType>,
-    #[allow(dead_code)]
     repeated: Option<bool>,
 }
 
 impl BFRTSingleton {
+    pub fn is_repeated(&self) -> bool {
+        self.repeated.unwrap_or(false)
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
