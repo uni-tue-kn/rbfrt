@@ -5,7 +5,7 @@
 
  ![image](https://img.shields.io/badge/licence-Apache%202.0-blue)
 ![Build with badge](https://img.shields.io/badge/Build_with-Rust-red)
-![image](https://img.shields.io/badge/v-0.1.12-yellow)
+![image](https://img.shields.io/badge/v-0.1.13-yellow)
 [![build](https://github.com/uni-tue-kn/rbfrt/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/uni-tue-kn/rbfrt/actions/workflows/build.yml)
 
 </div>
@@ -35,7 +35,7 @@ It uses gRPC and the official Protobuf definitions of the [Open-Tofino](https://
 
   ```toml
   [dependencies]
-  rbfrt = { version = "0.1.12", features = ["thrift-support"] }
+  rbfrt = { version = "0.1.13", features = ["thrift-support"] }
 
 ## Documentation
 
