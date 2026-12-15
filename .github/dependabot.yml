@@ -9,6 +9,10 @@ updates:
   - package-ecosystem: cargo
     directory: /
     target-branch: dev
+    # rbfrt is a library without Cargo.lock. By default Dependabot only proposes
+    # versions that the requirement in Cargo.toml does not allow yet (e.g. a new
+    # 0.x minor). "increase" raises the requirement to every new release instead.
+    versioning-strategy: increase
     schedule:
       interval: weekly
       day: monday
