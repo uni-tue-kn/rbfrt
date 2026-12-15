@@ -50,5 +50,5 @@ endpoint=$(docker port "$container" 50052/tcp)
 export RBFRT_TEST_PORT=${endpoint##*:}
 export RBFRT_TARGET="$target"
 export RBFRT_CONTAINER="$container"
-timeout 180 cargo test --lib tests::model_read_stream -- --exact --ignored --nocapture
-timeout 180 cargo test --test model -- --ignored --test-threads=1 --nocapture
+timeout 180 cargo test --locked --lib tests::model_read_stream -- --exact --ignored --nocapture
+timeout 180 cargo test --locked --test model -- --ignored --test-threads=1 --nocapture

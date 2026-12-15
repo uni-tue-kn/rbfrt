@@ -19,13 +19,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo fmt --check --all
-      - run: cargo clippy --all-targets --all-features
-      - run: cargo build
-      - run: cargo doc
-      - run: cargo test
-      - run: cargo test --all-features
+      - run: cargo clippy --locked --all-targets --all-features
+      - run: cargo build --locked
+      - run: cargo doc --locked
+      - run: cargo test --locked
+      - run: cargo test --locked --all-features
 
   model:
     runs-on: ubuntu-24.04
@@ -35,13 +35,13 @@ jobs:
       matrix:
         target: [tofino, tofino2]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compile P4
         run: tests/ci/compile-p4.sh "${{ matrix.target }}" "$RUNNER_TEMP/bundle"
       - name: Free compiler space before pulling the runtime
         run: docker image rm unituekn/unicornp4-tofino-sdk@sha256:f694efea52f010cc133887a6f841d423605f4adc51967ed5189417b4b7e2e28d
       - name: Build model tests
-        run: cargo test --lib --test model --no-run
+        run: cargo test --locked --lib --test model --no-run
       - name: Run BF Runtime and packet tests
         run: tests/ci/run-model.sh "${{ matrix.target }}" "$RUNNER_TEMP/bundle"
 

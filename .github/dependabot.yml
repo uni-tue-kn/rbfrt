@@ -9,6 +9,8 @@ updates:
   - package-ecosystem: cargo
     directory: /
     target-branch: dev
+    # Use Cargo's default strategy so updates may change Cargo.toml as well
+    # as the committed Cargo.lock when a new release requires it.
     schedule:
       interval: weekly
       day: monday

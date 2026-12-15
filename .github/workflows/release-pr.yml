@@ -85,6 +85,8 @@ jobs:
             git reset --hard origin/dev
             version=$(python3 .github/scripts/release_tool.py prepare \
               --released-version "$released" --bump "$BUMP")
+            # Keep rbfrt's version in Cargo.lock in sync without upgrading dependencies.
+            cargo update --workspace
             if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
               echo "::error::Tag v$version already exists. Set a higher version on dev or choose a larger bump."
               exit 1
