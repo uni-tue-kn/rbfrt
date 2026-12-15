@@ -1094,3 +1094,6 @@ impl SwitchConnection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

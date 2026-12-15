@@ -15,6 +15,7 @@ published without release notes.
 
 ### Added
 
+- CI tests for BF Runtime and Thrift, including packet forwarding on the Tofino and Tofino 2 software models.
 - Dependabot updates for Cargo and GitHub Actions, auto-merged into `dev` when CI passes.
 - Monthly release pull requests from `dev` to `main`, and automatic patch releases when they are merged.
 

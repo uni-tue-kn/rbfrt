@@ -1,0 +1,20 @@
+{
+  "tables": [{
+    "name": "pipe.ingress.exact_forward", "id": 34015989, "table_type": "MatchAction_Direct", "size": 8192,
+    "key": [{
+      "id": 1, "name": "hdr.test.value", "mandatory": false, "match_type": "Exact",
+      "type": {"type": "bytes", "width": 32}
+    }],
+    "action_specs": [
+      {"id": 30696436, "name": "ingress.do_forward", "data": [
+        {"id": 1, "name": "e_port", "type": {"type": "bytes", "width": 9}}
+      ]},
+      {"id": 33281717, "name": "ingress.drop", "data": []}
+    ],
+    "data": []
+  }],
+  "learn_filters": [{
+    "name": "pipe.IngressDeparser.event", "id": 2385927180,
+    "fields": [{"name": "value", "id": 1}]
+  }]
+}
