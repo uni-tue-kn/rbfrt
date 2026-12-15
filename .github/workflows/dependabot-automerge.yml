@@ -1,0 +1,54 @@
+name: Dependabot auto-merge to dev
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+env:
+  # Crates whose types are part of rbfrt's public API: only their patch updates
+  # are merged automatically. Keep in sync with exclude-patterns in dependabot.yml.
+  PUBLIC_API_CRATES: '["thrift", "crossbeam-channel"]'
+
+jobs:
+  enable-auto-merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.base.ref == 'dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # This privileged workflow deliberately does not check out or execute PR code.
+      - name: Read Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Auto-merge is enabled with the release app rather than GITHUB_TOKEN: a
+      # merge made on behalf of GITHUB_TOKEN triggers no workflows, so neither
+      # the changelog workflow nor CI on dev would run after it.
+      - name: Create release app token
+        id: app-token
+        if: >-
+          steps.metadata.outputs.dependency-group == 'cargo-minor-and-patch' ||
+          steps.metadata.outputs.dependency-group == 'actions-minor-and-patch' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+          (
+            steps.metadata.outputs.update-type == 'version-update:semver-minor' &&
+            !contains(fromJSON(env.PUBLIC_API_CRATES), steps.metadata.outputs.dependency-names)
+          )
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Enable squash auto-merge
+        if: steps.app-token.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

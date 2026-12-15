@@ -1,0 +1,145 @@
+name: Release PR
+
+# Once a month: bump the version on dev, promote the Unreleased changelog
+# entries, and open a release/vX.Y.Z -> main pull request. Merging it makes
+# release.yml publish the release. Run it by hand to release earlier or to ask
+# for a minor/major bump; a manual run replaces an open release PR.
+
+on:
+  schedule:
+    - cron: "0 6 1 * *" # 1st of every month, 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump relative to the version on main
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: read
+
+concurrency:
+  # Shared with dependabot-changelog.yml: both commit to dev.
+  group: rbfrt-dev-writer
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Create release app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v7
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Configure git identity
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          user_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+
+      - name: Check whether a release is due
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          gh pr list --base main --state open --limit 100 \
+            --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release/"))]' \
+            > "$RUNNER_TEMP/open-release-prs.json"
+          if [[ $EVENT == schedule && $(jq length "$RUNNER_TEMP/open-release-prs.json") -gt 0 ]]; then
+            echo "::notice::A release PR is already open; it is left as it is."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet origin/main origin/dev; then
+            echo "::notice::dev has no changes compared to main; nothing to release."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "due=true" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the release commit on dev
+        id: prepare
+        if: steps.check.outputs.due == 'true'
+        env:
+          BUMP: ${{ inputs.bump || 'patch' }}
+        run: |
+          released=$(git show origin/main:Cargo.toml | python3 .github/scripts/release_tool.py version --file -)
+          for attempt in 1 2 3 4 5; do
+            git fetch origin dev
+            git reset --hard origin/dev
+            version=$(python3 .github/scripts/release_tool.py prepare \
+              --released-version "$released" --bump "$BUMP")
+            if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+              echo "::error::Tag v$version already exists. Set a higher version on dev or choose a larger bump."
+              exit 1
+            fi
+            git commit -am "release: prepare v$version"
+            if git push origin HEAD:dev; then
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt * 10))
+          done
+          echo "::error::Could not push the release commit to dev."
+          exit 1
+
+      - name: Open or update the release pull request
+        if: steps.check.outputs.due == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          branch="release/v$VERSION"
+          # The branch is ours; force replaces one left by an earlier attempt.
+          git push --force origin "HEAD:refs/heads/$branch"
+
+          {
+            echo "Promotes \`dev\` to \`main\`. Merging this pull request releases **v$VERSION**:"
+            echo "the release workflow tags the merge commit, publishes the crate to crates.io"
+            echo "and creates the GitHub release with the notes below."
+            echo
+            echo "> [!IMPORTANT]"
+            echo "> Merge with a **merge commit**, not squash or rebase, so \`main\` and \`dev\` keep a shared history."
+            echo
+            echo "To release a different version, run the *Release PR* workflow by hand with another"
+            echo "bump, or set the version in \`Cargo.toml\` on \`dev\` and run it again. Changes merged"
+            echo "into \`dev\` after this PR was opened are part of the next release."
+            echo
+            echo "## Changelog"
+            echo
+            python3 .github/scripts/release_tool.py notes --version "$VERSION"
+          } > "$RUNNER_TEMP/body.md"
+
+          existing=$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [[ -n $existing ]]; then
+            gh pr edit "$existing" --title "Release v$VERSION" --body-file "$RUNNER_TEMP/body.md"
+            number=$existing
+          else
+            url=$(gh pr create --base main --head "$branch" \
+              --title "Release v$VERSION" --body-file "$RUNNER_TEMP/body.md")
+            number=${url##*/}
+          fi
+
+          # A manual run with another bump supersedes the older release PR.
+          jq -r --arg branch "$branch" '.[] | select(.headRefName != $branch) | .number' \
+            "$RUNNER_TEMP/open-release-prs.json" |
+          while read -r old; do
+            gh pr close "$old" --delete-branch --comment "Superseded by #$number."
+          done
+          echo "::notice::Release PR #$number for v$VERSION is ready for review."

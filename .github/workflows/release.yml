@@ -1,0 +1,130 @@
+name: Release
+
+# Releases main whenever its Cargo.toml version has no tag yet: after a release
+# PR from release-pr.yml is merged, or after any other PR that bumps the
+# version. It runs once CI ("build") has passed on the exact commit, creates
+# the vX.Y.Z tag (which starts publish.yml for crates.io) and the GitHub
+# release with the notes from CHANGELOG.md.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [main]
+  # Retry or finish a release of the current main by hand.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rbfrt-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # workflow_run executes trusted workflow code from the default branch. The
+    # repository check keeps runs from forks away from the release app.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Create release app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Decide what to release
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          version=$(python3 .github/scripts/release_tool.py version)
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          need_tag=true
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            need_tag=false
+          fi
+          need_release=true
+          if gh release view "$tag" > /dev/null 2>&1; then
+            need_release=false
+          fi
+
+          if [[ $need_tag == true ]]; then
+            # Only the tip of main is released. A newer push runs this workflow
+            # again and releases its own commit.
+            git fetch origin main
+            if [[ $(git rev-parse origin/main) != "$SHA" ]]; then
+              echo "::notice::main moved past $SHA; the newer commit is released instead."
+              need_tag=false
+              need_release=false
+            fi
+          fi
+          if [[ $need_tag == false && $need_release == false ]]; then
+            echo "::notice::Nothing to release for $tag."
+          fi
+          echo "need_tag=$need_tag" >> "$GITHUB_OUTPUT"
+          echo "need_release=$need_release" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        if: steps.plan.outputs.need_release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          if ! python3 .github/scripts/release_tool.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"; then
+            echo "::warning::CHANGELOG.md has no entries for $VERSION."
+            echo "See [CHANGELOG.md]($SERVER_URL/$REPOSITORY/blob/$TAG/CHANGELOG.md)." > "$RUNNER_TEMP/notes.md"
+          fi
+          previous=$(git tag --list 'v*' --sort=-v:refname | grep -vFx "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [[ -n $previous ]]; then
+            printf '\n**Full changelog**: %s/%s/compare/%s...%s\n' \
+              "$SERVER_URL" "$REPOSITORY" "$previous" "$TAG" >> "$RUNNER_TEMP/notes.md"
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
+      # Pushed with the app token so that the tag starts publish.yml; a tag
+      # pushed with GITHUB_TOKEN would not trigger any workflow.
+      - name: Create and push the tag
+        if: steps.plan.outputs.need_tag == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          user_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "rbfrt $TAG" "$SHA"
+          git push origin "refs/tags/$TAG"
+
+      - name: Publish the GitHub release
+        if: steps.plan.outputs.need_release == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "rbfrt $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest
