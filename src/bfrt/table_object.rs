@@ -121,22 +121,26 @@ impl BFRTTableObject {
         };
         // Singleton fields can be used alongside action parameters.
         let field = |name: &str| {
-            let (id, ty) = match (self.get_singleton_by_name(name), action) {
-                (Ok(singleton), _) => (singleton.id(), singleton.get_type().as_ref()),
+            let (id, ty, repeated) = match (self.get_singleton_by_name(name), action) {
+                (Ok(singleton), _) => (
+                    singleton.id(),
+                    singleton.get_type().as_ref(),
+                    singleton.is_repeated(),
+                ),
                 (Err(_), Some(action)) => {
                     let param = action.get_action_data_by_name(name)?;
-                    (param.id(), param.field_type())
+                    (param.id(), param.field_type(), param.is_repeated())
                 }
                 (Err(e), None) => return Err(e),
             };
             let ty = ty.ok_or_else(|| RBFRTError::GenericError {
                 message: format!("Missing type for BFRT field {name}"),
             })?;
-            Ok((id, ty.r#type.as_str(), ty.get_width()?))
+            Ok((id, ty.r#type.as_str(), ty.get_width()?, repeated))
         };
 
         for entry in request.get_action_data() {
-            let (field_id, field_type, field_width) = field(entry.get_key())?;
+            let (field_id, field_type, field_width, _) = field(entry.get_key())?;
             let value = match field_type {
                 "string" => data_field::Value::StrVal(entry.get_data().to_string()),
                 "bool" => data_field::Value::BoolVal(entry.get_data().to_bool()),
@@ -155,7 +159,7 @@ impl BFRTTableObject {
         }
 
         for entry in request.get_action_data_repeated() {
-            let (field_id, field_type, field_width) = field(entry.get_key())?;
+            let (field_id, field_type, field_width, repeated) = field(entry.get_key())?;
             let value = match field_type {
                 "bool" => {
                     let bool_val = entry.get_data().iter().map(|v| v.to_bool()).collect();
@@ -176,6 +180,11 @@ impl BFRTTableObject {
                     let int_val = data_field::IntArray { val: int_val };
 
                     data_field::Value::IntArrVal(int_val)
+                }
+                // Repeated bytes of width 8 are a packed stream (e.g. pktgen).
+                // The width describes one byte, not the length of the payload.
+                "bytes" if repeated && field_width == 8 && !entry.get_data().is_empty() => {
+                    data_field::Value::Stream(entry.get_data().concat())
                 }
                 "bytes" => {
                     let vals = entry

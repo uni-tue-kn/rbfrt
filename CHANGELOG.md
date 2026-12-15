@@ -13,6 +13,10 @@ published without release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore packet generator buffer writes on Tofino and Tofino 2. Version 0.1.12 incorrectly applied the 8-bit element width to the entire packet.
+
 ## [0.1.12] - 2026-12-15
 
 ### Added

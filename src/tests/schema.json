@@ -12,6 +12,15 @@
       {"id": 33281717, "name": "ingress.drop", "data": []}
     ],
     "data": []
+  }, {
+    "name": "tf1.pktgen.pkt_buffer", "id": 4278386691, "table_type": "PktgenPktBufferCfg", "size": 1024,
+    "key": [
+      {"id": 1, "name": "pkt_buffer_offset", "mandatory": false, "match_type": "Exact", "type": {"type": "uint32"}},
+      {"id": 2, "name": "pkt_buffer_size", "mandatory": false, "match_type": "Exact", "type": {"type": "uint32"}}
+    ],
+    "data": [{"mandatory": false, "read_only": false, "singleton": {
+      "id": 1, "name": "buffer", "repeated": true, "type": {"type": "bytes", "width": 8}
+    }}]
   }],
   "learn_filters": [{
     "name": "pipe.IngressDeparser.event", "id": 2385927180,

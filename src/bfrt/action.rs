@@ -50,6 +50,10 @@ fn default_name() -> String {
 }
 
 impl ActionData {
+    pub fn is_repeated(&self) -> bool {
+        self.repeated.unwrap_or(false)
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
