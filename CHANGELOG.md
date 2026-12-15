@@ -32,6 +32,7 @@ published without release notes.
 ### CI
 
 - Bump `actions/checkout` from 4 to 7 ([#18](https://github.com/uni-tue-kn/rbfrt/pull/18))
+- Use Dependabot's default Cargo strategy, enforce the lockfile in CI and update rbfrt's locked version during release preparation.
 
 ## [0.1.12] - 2026-12-15
 
