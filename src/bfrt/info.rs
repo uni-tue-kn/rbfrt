@@ -91,33 +91,22 @@ impl Convert for Vec<u8> {
             return Ok(self);
         }
 
-        // remove leading zeros
-        for e in self.clone() {
-            if e == 0u8 {
-                self.remove(0);
-            } else {
-                break;
-            }
-        }
-
-        let num_bytes = (width as f32) / 8f32;
-        let num_bytes = num_bytes.ceil() as u32;
-
-        if num_bytes < self.len() as u32 {
-            println!("num bytes {} self.len {}", num_bytes, self.len());
+        let leading_zeros = self.iter().take_while(|&&byte| byte == 0).count();
+        self.drain(..leading_zeros);
+        let num_bytes = width.div_ceil(8) as usize;
+        let high_bits = width % 8;
+        if self.len() > num_bytes
+            || (self.len() == num_bytes && high_bits != 0 && self[0] >> high_bits != 0)
+        {
             return Err(ConvertError {
-                value: self.clone(),
+                value: self,
                 name: name.to_owned(),
                 width,
             });
         }
 
-        let diff = num_bytes - self.len() as u32;
-
-        let mut ret: Vec<u8> = vec![0; diff as usize];
-
+        let mut ret = vec![0; num_bytes - self.len()];
         ret.append(&mut self);
-
         Ok(ret)
     }
 }

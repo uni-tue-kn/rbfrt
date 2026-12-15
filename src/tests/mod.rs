@@ -44,6 +44,7 @@ mod grpc;
 #[cfg(feature = "thrift-support")]
 #[test]
 fn thrift_routes_calls_to_the_selected_service() {
+    use std::io::Read;
     use thrift::protocol::{TMessageIdentifier, TMessageType, TOutputProtocol};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (_, mut output) =

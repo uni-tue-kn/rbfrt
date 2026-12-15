@@ -17,6 +17,13 @@ enum Server {
     BindError,
     PipelineError,
     ReadError,
+    EmptyStream,
+    EmptyTable,
+    MissingEntity,
+    MissingData,
+    MissingNonP4,
+    InvalidNonP4,
+    InvalidP4,
 }
 
 #[tonic::async_trait]
@@ -89,7 +96,7 @@ impl BfRuntime for Server {
         if matches!(self, Self::PipelineError) {
             return Err(Status::unavailable("pipeline unavailable"));
         }
-        Ok(Response::new(GetForwardingPipelineConfigResponse {
+        let mut pipeline = GetForwardingPipelineConfigResponse {
             config: vec![ForwardingPipelineConfig {
                 p4_name: "test".into(),
                 bfruntime_info: SCHEMA.to_vec(),
@@ -98,7 +105,14 @@ impl BfRuntime for Server {
             non_p4_config: Some(NonP4Config {
                 bfruntime_info: br#"{"tables":[]}"#.to_vec(),
             }),
-        }))
+        };
+        match self {
+            Self::MissingNonP4 => pipeline.non_p4_config = None,
+            Self::InvalidNonP4 => pipeline.non_p4_config = Some(NonP4Config::default()),
+            Self::InvalidP4 => pipeline.config[0].bfruntime_info = b"{}".to_vec(),
+            _ => {}
+        }
+        Ok(Response::new(pipeline))
     }
 
     async fn read(&self, req: Request<ReadRequest>) -> Reply<Self::ReadStream> {
@@ -118,6 +132,18 @@ impl BfRuntime for Server {
                 action_id: 33281717,
                 fields: vec![],
             });
+        }
+        match self {
+            Self::EmptyStream => return Ok(Response::new(tokio_stream::iter(vec![]))),
+            Self::EmptyTable => req.entities.clear(),
+            Self::MissingEntity => req.entities[0].entity = None,
+            Self::MissingData => {
+                let Some(entity::Entity::TableEntry(entry)) = &mut req.entities[0].entity else {
+                    unreachable!()
+                };
+                entry.data = None;
+            }
+            _ => {}
         }
         let response = ReadResponse {
             entities: req.entities,
@@ -280,4 +306,79 @@ async fn invalid_requests() {
             .await,
         Err(RBFRTError::GenericError { .. })
     ));
+}
+
+#[tokio::test]
+async fn missing_program_is_rejected_before_connecting() {
+    for builder in [
+        SwitchConnection::builder("127.0.0.1", 0),
+        SwitchConnection::builder("127.0.0.1", 0).p4_name(""),
+    ] {
+        assert!(
+            matches!(builder.connect().await, Err(RBFRTError::GenericError { message }) if message.contains("P4"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_pipeline_metadata() {
+    for server in [
+        Server::MissingNonP4,
+        Server::InvalidNonP4,
+        Server::InvalidP4,
+    ] {
+        assert!(matches!(
+            connect(server, "test").await,
+            Err(RBFRTError::GetForwardingPipelineError {
+                device_id: 7,
+                client_id: 42,
+                ..
+            })
+        ));
+    }
+}
+
+async fn check_invalid_read(server: Server) {
+    let switch = connect(server, "test").await.unwrap();
+    let result = switch.get_table_entries(table::Request::new(TABLE)).await;
+    assert!(matches!(result, Err(RBFRTError::UnknownReadResult {})));
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        switch.write_table_entry(table::Request::new(TABLE).action("ingress.drop")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn empty_read_stream() {
+    check_invalid_read(Server::EmptyStream).await;
+}
+
+#[tokio::test]
+async fn incomplete_read_response() {
+    check_invalid_read(Server::MissingEntity).await;
+    check_invalid_read(Server::MissingData).await;
+}
+
+#[tokio::test]
+async fn empty_table_is_a_valid_read() {
+    let switch = connect(Server::EmptyTable, "test").await.unwrap();
+    let entries = switch
+        .get_table_entries(table::Request::new(TABLE))
+        .await
+        .unwrap();
+    assert!(entries.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_local_config_returns_an_error() {
+    let mut switch = connect(Server::Normal, "test").await.unwrap();
+    for path in ["src/tests/schema.json", "src/tests/nonexistent.conf"] {
+        let result = switch.set_forwarding_pipeline(path).await;
+        assert!(
+            matches!(result, Err(RBFRTError::GenericError { message }) if message.contains(path))
+        );
+    }
 }

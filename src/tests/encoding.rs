@@ -263,3 +263,102 @@ fn operation_wire_names() {
         assert_eq!(op.table_operations_type, name);
     }
 }
+
+#[test]
+fn rejects_partial_byte_overflow() {
+    for width in 1..128 {
+        let overflow = (1u128 << width).to_bytes();
+        assert!(
+            matches!(overflow.convert("field",width), Err(RBFRTError::ConvertError{width:w,..}) if w==width)
+        );
+    }
+    let info = schema();
+    let req = Request::new(TABLE)
+        .action("ingress.do_forward")
+        .action_data("e_port", 512);
+    assert!(matches!(
+        info.table_get(TABLE)
+            .unwrap()
+            .build_write_request(&req, &TargetDevice::default()),
+        Err(RBFRTError::ConvertError { width: 9, .. })
+    ));
+}
+
+#[test]
+fn unknown_parameterless_action() {
+    let info = schema();
+    let req = Request::new(TABLE).action("missing");
+    assert!(
+        matches!(info.table_get(TABLE).unwrap().build_write_request(&req,&TargetDevice::default()),Err(RBFRTError::UnknownActionName{name}) if name=="missing")
+    );
+}
+
+#[test]
+fn incomplete_field_metadata() {
+    for ty in [
+        serde_json::Value::Null,
+        serde_json::json!({"type":"bytes"}),
+        serde_json::json!({"type":"unknown"}),
+    ] {
+        let mut metadata: serde_json::Value = serde_json::from_slice(SCHEMA).unwrap();
+        metadata["tables"][0]["action_specs"][0]["data"][0]["type"] = ty;
+        let info: BFRTInfo = serde_json::from_value(metadata).unwrap();
+        let req = Request::new(TABLE)
+            .action("ingress.do_forward")
+            .action_data("e_port", 1);
+        let result = info
+            .table_get(TABLE)
+            .unwrap()
+            .build_write_request(&req, &TargetDevice::default());
+        assert!(matches!(result, Err(RBFRTError::GenericError { .. })));
+    }
+}
+
+#[test]
+fn repeated_field_widths() {
+    let info = schema();
+    let table = info.table_get(TABLE).unwrap();
+    let write = |values: Vec<u32>| {
+        let req = Request::new(TABLE)
+            .action("ingress.do_forward")
+            .action_data_repeated("e_port", values);
+        table.build_write_request(&req, &TargetDevice::default())
+    };
+    assert!(write(vec![511]).is_ok());
+    assert!(matches!(
+        write(vec![512]),
+        Err(RBFRTError::ConvertError { width: 9, .. })
+    ));
+    assert!(matches!(
+        write(vec![]),
+        Err(RBFRTError::GenericError { .. })
+    ));
+}
+
+#[test]
+fn incomplete_key_or_data_field() {
+    let info = schema();
+    let table = info.table_get(TABLE).unwrap();
+    let req = Request::new(TABLE)
+        .match_key(KEY, MatchValue::exact(1))
+        .action("ingress.do_forward")
+        .action_data("e_port", 1);
+    let insert = table
+        .build_write_request(&req, &TargetDevice::default())
+        .unwrap();
+    let Entity::TableEntry(mut entry) = insert.entity.unwrap().entity.unwrap() else {
+        panic!()
+    };
+    let mut missing_value = entry.clone();
+    missing_value.data.as_mut().unwrap().fields[0].value = None;
+    let Some(Value::Key(key)) = &mut entry.value else {
+        panic!()
+    };
+    key.fields[0].match_type = None;
+    for malformed in [entry, missing_value] {
+        assert!(matches!(
+            table.parse_read_request(Entity::TableEntry(malformed), TABLE),
+            Err(RBFRTError::UnknownReadResult {})
+        ));
+    }
+}

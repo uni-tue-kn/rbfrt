@@ -115,7 +115,6 @@ use bfrt_proto::TargetDevice;
 use log::{debug, info, warn};
 use protos::bfrt_proto;
 use std::collections::HashMap;
-use std::io::Read;
 use std::{fs, str};
 use table::{Request, RequestType, TableEntry};
 use tokio::sync::Mutex;
@@ -203,6 +202,16 @@ impl SwitchConnectionBuilder {
 
     /// Creates the [SwitchConnection] between the switch and controller.
     pub async fn connect(self) -> Result<SwitchConnection, RBFRTError> {
+        if self.config.is_none()
+            && self
+                .p4_name
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(RBFRTError::GenericError {
+                message: "Specify a P4 program name or configuration file.".into(),
+            });
+        }
         debug!(
             "Start switch connection to: http://{}:{}.",
             self.ip, self.port
@@ -247,7 +256,6 @@ impl SwitchConnectionBuilder {
                     device_id: self.device_id,
                     client_id: self.client_id,
                     bf_client,
-                    config: self.config,
                     bfrt_info: None,
                     target: TargetDevice {
                         device_id: self.device_id,
@@ -260,14 +268,8 @@ impl SwitchConnectionBuilder {
                     digest_queue: digest_receiver,
                 };
 
-                if connection.config.is_some() {
-                    connection
-                        .set_forwarding_pipeline(&connection.config.as_ref().unwrap().clone())
-                        .await?;
-                }
-
-                if connection.p4_name.is_none() {
-                    panic!("P4 name not set.")
+                if let Some(config) = self.config {
+                    connection.set_forwarding_pipeline(&config).await?;
                 }
 
                 connection
@@ -325,7 +327,6 @@ pub struct SwitchConnection {
     send_channel: tokio::sync::mpsc::Sender<StreamMessageRequest>,
     /// Queue containing all digests of the connected switch.
     pub digest_queue: crossbeam_channel::Receiver<Digest>,
-    config: Option<String>,
 }
 
 impl SwitchConnection {
@@ -454,7 +455,12 @@ impl SwitchConnection {
     /// Loads the pipeline information from the switch
     async fn load_pipeline(&self) -> Result<BFRTInfo, RBFRTError> {
         debug!("Loading pipeline.");
-        match self
+        let pipeline_error = |orig_e| GetForwardingPipelineError {
+            device_id: self.device_id,
+            client_id: self.client_id,
+            orig_e,
+        };
+        let msg = self
             .bf_client
             .lock()
             .await
@@ -463,37 +469,31 @@ impl SwitchConnection {
                 client_id: self.client_id,
             })
             .await
-        {
-            Ok(pipeline) => {
-                let msg = pipeline.into_inner();
+            .map_err(|e| pipeline_error(Box::new(e)))?
+            .into_inner();
 
-                // tofino internal tables
-                let non_p4_config = msg.non_p4_config.unwrap();
-                let non_p4: BFRTInfo =
-                    serde_json::from_slice(&non_p4_config.bfruntime_info).unwrap();
-                let non_p4_tables = non_p4.tables();
-
-                for v in msg.config {
-                    if v.p4_name == self.p4_name.clone().unwrap() {
-                        let mut tmp: BFRTInfo = serde_json::from_slice(&v.bfruntime_info).unwrap();
-                        for t in &non_p4_tables {
-                            tmp.add_table(t.clone());
-                        }
-
-                        return Ok(tmp);
-                    }
-                }
-
-                Err(P4ProgramError {
-                    name: self.p4_name.clone().unwrap(),
-                })
-            }
-            Err(e) => Err(GetForwardingPipelineError {
-                device_id: self.device_id,
-                client_id: self.client_id,
-                orig_e: Box::new(e),
-            }),
+        let non_p4_config = msg
+            .non_p4_config
+            .ok_or_else(|| pipeline_error("Missing non-P4 pipeline configuration".into()))?;
+        let non_p4: BFRTInfo = serde_json::from_slice(&non_p4_config.bfruntime_info)
+            .map_err(|e| pipeline_error(format!("Invalid non-P4 metadata: {e}").into()))?;
+        let name = self
+            .p4_name
+            .as_deref()
+            .ok_or_else(|| pipeline_error("Missing P4 program name".into()))?;
+        let config = msg
+            .config
+            .into_iter()
+            .find(|c| c.p4_name == name)
+            .ok_or_else(|| P4ProgramError {
+                name: name.to_owned(),
+            })?;
+        let mut info: BFRTInfo = serde_json::from_slice(&config.bfruntime_info)
+            .map_err(|e| pipeline_error(format!("Invalid metadata for {name}: {e}").into()))?;
+        for table in non_p4.tables() {
+            info.add_table(table);
         }
+        Ok(info)
     }
 
     fn start_notification_thread(
@@ -561,33 +561,37 @@ impl SwitchConnection {
         });
     }
 
-    /// Reads file content and returns byte representation
-    ///
-    /// * `file_path` - Path to the file
-    fn read_file_to_bytes(&self, file_path: &str) -> Vec<u8> {
-        let mut file =
-            fs::File::open(file_path).unwrap_or_else(|_| panic!("Unable to read: {file_path}"));
-
-        let metadata = fs::metadata(file_path)
-            .unwrap_or_else(|_| panic!("Unable to read metadata for {file_path}."));
-        let mut file_buffer = vec![0; metadata.len() as usize];
-        file.read_exact(&mut file_buffer).expect("buffer overflow");
-
-        file_buffer
+    fn read_file_to_bytes(path: &str) -> Result<Vec<u8>, RBFRTError> {
+        fs::read(path).map_err(|e| RBFRTError::GenericError {
+            message: format!("Cannot read {path}: {e}"),
+        })
     }
 
-    /// Load a P4 program onto the switch based on the information in the `config_file`
-    ///
-    /// * `config_file` - Path to the config file (output from P4 compiler)
+    /// Load a P4 program from the compiler configuration.
     async fn set_forwarding_pipeline(&mut self, config_file: &str) -> Result<(), RBFRTError> {
         debug!("Set forwarding pipeline.");
-
-        let file = fs::File::open(config_file)
-            .unwrap_or_else(|_| panic!("config file: {config_file} not readable."));
         let config: core::Configuration =
-            serde_json::from_reader(file).expect("config file has invalid json format.");
-
-        let device = config.p4_devices.first().unwrap();
+            serde_json::from_slice(&Self::read_file_to_bytes(config_file)?).map_err(|e| {
+                RBFRTError::GenericError {
+                    message: format!("Invalid pipeline configuration {config_file}: {e}"),
+                }
+            })?;
+        let device = config
+            .p4_devices
+            .first()
+            .ok_or_else(|| RBFRTError::GenericError {
+                message: format!("No P4 device in {config_file}"),
+            })?;
+        if device.p4_programs.is_empty()
+            || device
+                .p4_programs
+                .iter()
+                .any(|program| program.program_name.trim().is_empty())
+        {
+            return Err(RBFRTError::GenericError {
+                message: format!("Missing P4 program name in {config_file}"),
+            });
+        }
 
         let mut forwarding_configs: Vec<ForwardingPipelineConfig> = vec![];
 
@@ -598,17 +602,19 @@ impl SwitchConnection {
             let profiles: Vec<Profile> = program
                 .p4_pipelines
                 .iter()
-                .map(|profile| Profile {
-                    profile_name: profile.p4_pipeline_name.to_owned(),
-                    context: self.read_file_to_bytes(&profile.context),
-                    binary: self.read_file_to_bytes(&profile.config),
-                    pipe_scope: profile.pipe_scope.clone(),
+                .map(|profile| {
+                    Ok(Profile {
+                        profile_name: profile.p4_pipeline_name.to_owned(),
+                        context: Self::read_file_to_bytes(&profile.context)?,
+                        binary: Self::read_file_to_bytes(&profile.config)?,
+                        pipe_scope: profile.pipe_scope.clone(),
+                    })
                 })
-                .collect();
+                .collect::<Result<_, RBFRTError>>()?;
 
             let forwarding_config = ForwardingPipelineConfig {
                 p4_name: program.program_name.to_owned(),
-                bfruntime_info: self.read_file_to_bytes(&program.bfrt_config),
+                bfruntime_info: Self::read_file_to_bytes(&program.bfrt_config)?,
                 profiles,
             };
 
@@ -736,31 +742,23 @@ impl SwitchConnection {
         match self.dispatch_request(&veq_req).await? {
             DispatchResult::ReadResult { response } => {
                 let mut stream = response.into_inner();
-                let message = stream.message().await?.unwrap();
-                for entity in message.entities {
-                    let entity = entity.entity.unwrap();
-
-                    match &entity {
-                        Entity::TableEntry(table_entry) => {
-                            let table = self
-                                .bfrt_info
-                                .as_ref()
-                                .unwrap()
-                                .table_get_by_id(table_entry.table_id)?;
-
-                            let entry = table.parse_read_request(entity, table.name())?;
-
-                            entries.push(entry);
-                        }
-                        _ => {
-                            return Err(UnknownReadResult {});
-                        }
-                    }
-                }
-                // This drains all remanining messages in the stream.
-                // In the bfrt, we only get a single message, so this shouldnt be a problem.
-                // However, without doing this, the stream will not be closed and the connection will hang.
+                let message = stream.message().await?;
+                // BF Runtime returns one message. Drain before parsing so even a
+                // malformed entry cannot leave the RPC open and stall later reads.
                 let _ = stream.trailers().await;
+                let message = message.ok_or(UnknownReadResult {})?;
+                for entity in message.entities {
+                    let entity = entity.entity.ok_or(UnknownReadResult {})?;
+                    let Entity::TableEntry(ref table_entry) = entity else {
+                        return Err(UnknownReadResult {});
+                    };
+                    let table = self
+                        .bfrt_info
+                        .as_ref()
+                        .ok_or(UnknownReadResult {})?
+                        .table_get_by_id(table_entry.table_id)?;
+                    entries.push(table.parse_read_request(entity, table.name())?);
+                }
                 Ok(entries)
             }
             _ => {

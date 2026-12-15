@@ -19,6 +19,12 @@ published without release notes.
 - Dependabot updates for Cargo and GitHub Actions, auto-merged into `dev` when CI passes.
 - Monthly release pull requests from `dev` to `main`, and automatic patch releases when they are merged.
 
+### Fixed
+
+- Reject values that exceed the declared bit width of BF Runtime fields, including non-byte-aligned fields such as 9-bit ports.
+- Return errors for missing P4 program names, unreadable pipeline files, invalid pipeline metadata and unknown actions.
+- Return errors for empty read streams and incomplete table entries while preserving stream draining and valid empty table reads.
+
 ## [0.1.11] - 2026-07-10
 
 ### Changed
