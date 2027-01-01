@@ -13,6 +13,10 @@ published without release notes.
 
 ## [Unreleased]
 
+## [0.1.14] - 2027-01-01
+
+- Maintenance release without user-facing changes.
+
 ## [0.1.13] - 2026-12-15
 
 ### Fixed
